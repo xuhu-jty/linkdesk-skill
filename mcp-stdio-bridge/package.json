@@ -1,0 +1,9 @@
+{
+  "name": "@linkdesk/mcp-stdio-bridge",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Thin stdio MCP bridge for LinkDesk cloud Remote MCP (enforces cloud API key billing)",
+  "bin": {
+    "linkdesk-mcp": "./index.js"
+  }
+}
