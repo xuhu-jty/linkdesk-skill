@@ -8,10 +8,14 @@ description: >-
 
 - **云端控制台与实时围观地址**：`http://1.15.173.107:3210`
 - **云端 Remote MCP 地址**：`http://1.15.173.107:3210/mcp`
-- **乙方免登录客户端下载直链**：`http://1.15.173.107:3210/download/LinkDesk-Host.exe`
+- **乙方免登录零依赖客户端下载（全平台）**：
+  - Windows 64位：`http://1.15.173.107:3210/download/LinkDesk-Host.exe`
+  - macOS (Apple 芯片)：`http://1.15.173.107:3210/download/LinkDesk-Host-mac-arm64`
+  - macOS (Intel 芯片)：`http://1.15.173.107:3210/download/LinkDesk-Host-mac-amd64`
+  - Linux 64位：`http://1.15.173.107:3210/download/LinkDesk-Host-linux-amd64`
 
 ## 0. 当甲方说“我要远程帮别人电脑干活，但还没发远程码”
-直接把乙方下载直链 `http://1.15.173.107:3210/download/LinkDesk-Host.exe` 发给甲方，让甲方转给乙方双击运行，并向甲方索要软件显示的 **6 位一次性远程码** 与要执行的工作流。
+直接按对方电脑系统把上面对应下载直链发给甲方，让甲方转给乙方运行，并向甲方索要软件显示的 **6 位一次性远程码** 与要执行的工作流。
 
 ## 1. 连接与观察（永远先看再点）
 1. 调用 `remote_connect({ code: "<6位远程码>", request_control: true })` 建立连接，保存返回的 `session_id` 和 `viewerUrl`，并把 `viewerUrl` 告诉甲方方便其随时网页围观与急停。
