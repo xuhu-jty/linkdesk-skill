@@ -5,12 +5,23 @@ const SERVER_URL = (process.env.LINKDESK_SERVER_URL || 'http://1.15.173.107:3210
 const API_KEY = process.env.LINKDESK_API_KEY || '';
 const REQUEST_TIMEOUT_MS = Number(process.env.LINKDESK_MCP_TIMEOUT_MS || 75000);
 let mcpSessionId = '';
+const inFlightControllers = new Set();
+
 const READONLY_TOOLS = new Set([
   'remote_sessions',
   'remote_observe',
   'remote_find_elements',
   'remote_windows',
   'remote_observe_region',
+  'remote_sense',
+]);
+
+const NON_BLOCKING_METHODS = new Set([
+  'ping',
+  'initialize',
+  'tools/list',
+  'notifications/cancelled',
+  'notifications/initialized',
 ]);
 
 function isRetryableRpc(reqObj) {
@@ -24,23 +35,55 @@ function isRetryableRpc(reqObj) {
   return false;
 }
 
-async function postMcp(payload) {
+function isNonBlockingRpc(reqObj) {
+  if (!reqObj || typeof reqObj !== 'object' || Array.isArray(reqObj)) return false;
+  return NON_BLOCKING_METHODS.has(reqObj.method);
+}
+
+function extractJsonFromSse(sseText) {
+  const events = String(sseText || '').split(/\r?\n\r?\n/);
+  let lastJson = '';
+  for (const ev of events) {
+    const dataLines = [];
+    for (const line of ev.split(/\r?\n/)) {
+      if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length > 0) {
+      lastJson = dataLines.join('\n').trim();
+    }
+  }
+  return lastJson;
+}
+
+async function postMcp(payload, timeoutMs = REQUEST_TIMEOUT_MS) {
   const headers = {
     'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
     Authorization: `Bearer ${API_KEY}`,
   };
   if (mcpSessionId) {
     headers['Mcp-Session-Id'] = mcpSessionId;
   }
-  const res = await fetch(`${SERVER_URL}/mcp`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  const sid = res.headers.get('mcp-session-id');
-  if (sid) mcpSessionId = sid;
-  return res;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error(`Request timeout after ${timeoutMs}ms`)), timeoutMs);
+  timer.unref?.();
+  inFlightControllers.add(ac);
+  try {
+    const res = await fetch(`${SERVER_URL}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: ac.signal,
+    });
+    const sid = res.headers.get('mcp-session-id');
+    if (sid) mcpSessionId = sid;
+    return res;
+  } finally {
+    clearTimeout(timer);
+    inFlightControllers.delete(ac);
+  }
 }
 
 function writeRpcError(reqObj, code, message) {
@@ -77,7 +120,7 @@ async function runDoctor() {
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
-      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'linkdesk-doctor', version: '1.0' } },
+      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'linkdesk-doctor', version: '1.4' } },
     });
     if (!initRes.ok) {
       console.error(`[FAIL] MCP initialize HTTP ${initRes.status}: ${await initRes.text()}`);
@@ -105,7 +148,7 @@ async function runDoctor() {
 function startBridge() {
   if (!API_KEY) {
     process.stderr.write(
-      '[linkdesk-mcp-bridge] Missing LINKDESK_API_KEY. Get one at http://1.15.173.107:3210 -> AI 接入中心.\n'
+      '[linkdesk-mcp-bridge] Missing LINKDESK_API_KEY. Generate one in LinkDesk Web Console -> AI 接入中心.\n'
     );
   }
 
@@ -114,60 +157,104 @@ function startBridge() {
     crlfDelay: Infinity,
   });
 
-let queue = Promise.resolve();
+  let mutationQueue = Promise.resolve();
+  let closing = false;
 
-async function handleLine(line) {
-  const trimmed = line.trim();
-  if (!trimmed) return;
+  const abortAll = () => {
+    closing = true;
+    for (const ac of inFlightControllers) {
+      try { ac.abort(new Error('stdin closed')); } catch {}
+    }
+    inFlightControllers.clear();
+  };
 
-  let reqObj;
-  try {
-    reqObj = JSON.parse(trimmed);
-  } catch {
-    return;
-  }
+  rl.on('close', abortAll);
+  process.on('SIGINT', () => { abortAll(); process.exit(0); });
+  process.on('SIGTERM', () => { abortAll(); process.exit(0); });
 
-  const hasId = !Array.isArray(reqObj) && reqObj?.id !== undefined && reqObj?.id !== null;
-  let lastErr = null;
-  const maxAttempts = isRetryableRpc(reqObj) ? 2 : 1;
+  async function handleLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed || closing) return;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let reqObj;
     try {
-      const res = await postMcp(reqObj);
-      if (res.status === 202) {
-        return;
-      }
-
-      const text = await res.text();
-      if (!res.ok) {
-        let msg = text;
-        try {
-          const parsed = JSON.parse(text);
-          msg = parsed.error?.message || parsed.message || text;
-        } catch {}
-        writeRpcError(reqObj, -32001, msg);
-        return;
-      }
-
-      if (text && (hasId || Array.isArray(reqObj))) {
-        process.stdout.write(text.replace(/\r?\n/g, ' ') + '\n');
-      }
+      reqObj = JSON.parse(trimmed);
+    } catch {
       return;
-    } catch (err) {
-      lastErr = err;
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 250));
+    }
+
+    const hasId = !Array.isArray(reqObj) && reqObj?.id !== undefined && reqObj?.id !== null;
+    const startedAt = Date.now();
+    let lastErr = null;
+    const retryable = isRetryableRpc(reqObj);
+    const maxAttempts = retryable ? 3 : 2;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (closing) return;
+      const elapsed = Date.now() - startedAt;
+      const remaining = Math.max(2000, REQUEST_TIMEOUT_MS - elapsed);
+      try {
+        const res = await postMcp(reqObj, remaining);
+        if (res.status === 202) {
+          return;
+        }
+
+        const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+        const rawText = await res.text();
+        const text = ctype.includes('text/event-stream') ? extractJsonFromSse(rawText) : rawText;
+
+        if (!res.ok) {
+          const transientHttp = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+          if (transientHttp && retryable && attempt < maxAttempts && remaining > 3000) {
+            await new Promise((r) => setTimeout(r, attempt === 1 ? 300 : 700));
+            continue;
+          }
+          let msg = text || rawText;
+          let errCode = res.status === 401 ? -32001 : res.status === 400 ? -32602 : -32002;
+          try {
+            const parsed = JSON.parse(text);
+            msg = parsed.error?.message || parsed.message || msg;
+            if (typeof parsed.error?.code === 'number') errCode = parsed.error.code;
+          } catch {}
+          writeRpcError(reqObj, errCode, msg);
+          return;
+        }
+
+        if (text && (hasId || Array.isArray(reqObj))) {
+          process.stdout.write(text.replace(/\r?\n/g, ' ') + '\n');
+        }
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (closing) return;
+        const canRetryNet = retryable && attempt < maxAttempts && (Date.now() - startedAt) < Math.min(15000, REQUEST_TIMEOUT_MS * 0.5);
+        if (canRetryNet) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        break;
       }
+    }
+
+    if (lastErr && !closing) {
+      writeRpcError(reqObj, -32000, `Cloud MCP unreachable: ${lastErr.message}`);
     }
   }
 
-  if (lastErr) {
-    writeRpcError(reqObj, -32000, `Cloud MCP unreachable: ${lastErr.message}`);
-  }
-}
-
   rl.on('line', (line) => {
-    queue = queue.then(() => handleLine(line)).catch(() => {});
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return;
+    }
+    if (isNonBlockingRpc(parsed)) {
+      handleLine(trimmed).catch(() => {});
+    } else {
+      mutationQueue = mutationQueue.then(() => handleLine(trimmed)).catch(() => {});
+    }
   });
 }
 

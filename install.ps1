@@ -19,12 +19,17 @@ if (-not (Test-Path $SkillSrc)) {
     throw "SKILL.md not found next to install.ps1 ($SkillSrc)"
 }
 
-$Targets = @(
-    (Join-Path $HomeDir ".agents\skills\linkdesk-remote"),
-    (Join-Path $HomeDir ".claude\skills\linkdesk-remote"),
-    (Join-Path $HomeDir ".codex\skills\linkdesk-remote"),
-    (Join-Path $HomeDir ".cursor\skills\linkdesk-remote")
-)
+# Detect installed AI clients BEFORE creating any skill directories
+$HasAntigravity = (Test-Path (Join-Path $HomeDir ".gemini\antigravity")) -or (Test-Path (Join-Path $HomeDir ".gemini"))
+$HasClaude      = (Test-Path (Join-Path $HomeDir ".claude")) -or (Test-Path (Join-Path $HomeDir ".claude.json"))
+$HasCodex       = Test-Path (Join-Path $HomeDir ".codex")
+$HasCursor      = Test-Path (Join-Path $HomeDir ".cursor")
+$HasWindsurf    = Test-Path (Join-Path $HomeDir ".codeium\windsurf")
+
+$Targets = @((Join-Path $HomeDir ".agents\skills\linkdesk-remote"))
+if ($HasClaude) { $Targets += (Join-Path $HomeDir ".claude\skills\linkdesk-remote") }
+if ($HasCodex)  { $Targets += (Join-Path $HomeDir ".codex\skills\linkdesk-remote") }
+if ($HasCursor) { $Targets += (Join-Path $HomeDir ".cursor\skills\linkdesk-remote") }
 
 $SkillText = [System.IO.File]::ReadAllText($SkillSrc, [System.Text.Encoding]::UTF8)
 foreach ($dir in $Targets) {
@@ -49,6 +54,36 @@ function Merge-JsonMcpConfig {
     if ($parent) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($nodeCmd) {
+        $entryJson = ($ServerConfig | ConvertTo-Json -Depth 10 -Compress)
+        $env:LD_MERGE_FILE = $FilePath
+        $env:LD_MERGE_ENTRY = $entryJson
+        try {
+            & $nodeCmd.Source -e '
+const fs = require("fs");
+const p = process.env.LD_MERGE_FILE;
+const entry = JSON.parse(process.env.LD_MERGE_ENTRY);
+let obj = {};
+if (fs.existsSync(p)) {
+  const raw = fs.readFileSync(p, "utf8").trim();
+  if (raw) obj = JSON.parse(raw);
+}
+if (!obj.mcpServers || typeof obj.mcpServers !== "object" || Array.isArray(obj.mcpServers)) {
+  obj.mcpServers = {};
+}
+obj.mcpServers["linkdesk-remote"] = entry;
+const tmp = p + ".tmp." + process.pid;
+fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+fs.renameSync(tmp, p);
+'
+            if ($LASTEXITCODE -eq 0) { return }
+        } finally {
+            Remove-Item Env:LD_MERGE_FILE -ErrorAction SilentlyContinue
+            Remove-Item Env:LD_MERGE_ENTRY -ErrorAction SilentlyContinue
+        }
+    }
+
     $rootObj = [PSCustomObject]@{}
     if (Test-Path $FilePath) {
         $raw = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
@@ -105,9 +140,11 @@ function Merge-CodexTomlMcpConfig {
     $inTarget = $false
     foreach ($line in ($clean -split "`n")) {
         $trimmed = $line.Trim()
-        if ($trimmed -match '^\[([^\]]+)\]\s*(?:#.*)?$') {
+        # Match both [table] and [[array_of_tables]] headers so [[projects]] etc. terminate target cleanly
+        if ($trimmed -match '^\[{1,2}\s*([^\]]+?)\s*\]{1,2}\s*(?:#.*)?$') {
             $tbl = $Matches[1].Trim()
-            $inTarget = (
+            $isArrayHdr = $trimmed.StartsWith('[[')
+            $inTarget = (-not $isArrayHdr) -and (
                 $tbl -eq 'mcp_servers.linkdesk-remote' -or
                 $tbl -eq 'mcp_servers."linkdesk-remote"' -or
                 $tbl.StartsWith('mcp_servers.linkdesk-remote.') -or
@@ -140,34 +177,34 @@ if (-not $SkipMcp) {
     if (-not [string]::IsNullOrWhiteSpace($ApiKey)) {
         $CleanUrl = $ServerUrl.TrimEnd('/')
         $McpUrl = "$CleanUrl/mcp"
-        $AuthHeaders = [PSCustomObject]@{ Authorization = "Bearer $ApiKey" }
+        $AuthHeaders = @{ Authorization = "Bearer $ApiKey" }
         $Configured = @()
 
-        if ((Test-Path (Join-Path $HomeDir ".gemini\antigravity")) -or (Test-Path (Join-Path $HomeDir ".gemini"))) {
+        if ($HasAntigravity) {
             $AgyPath = Join-Path $HomeDir ".gemini\antigravity\mcp_config.json"
             Merge-JsonMcpConfig -FilePath $AgyPath -ServerConfig @{ serverUrl = $McpUrl; headers = $AuthHeaders }
             $Configured += "Antigravity -> $AgyPath"
         }
 
-        if ((Test-Path (Join-Path $HomeDir ".claude")) -or (Test-Path (Join-Path $HomeDir ".claude.json"))) {
+        if ($HasClaude) {
             $ClaudePath = Join-Path $HomeDir ".claude.json"
             Merge-JsonMcpConfig -FilePath $ClaudePath -ServerConfig @{ type = "http"; url = $McpUrl; headers = $AuthHeaders }
             $Configured += "Claude Code -> $ClaudePath"
         }
 
-        if (Test-Path (Join-Path $HomeDir ".cursor")) {
+        if ($HasCursor) {
             $CursorPath = Join-Path $HomeDir ".cursor\mcp.json"
             Merge-JsonMcpConfig -FilePath $CursorPath -ServerConfig @{ url = $McpUrl; headers = $AuthHeaders }
             $Configured += "Cursor -> $CursorPath"
         }
 
-        if (Test-Path (Join-Path $HomeDir ".codeium\windsurf")) {
+        if ($HasWindsurf) {
             $WindsurfPath = Join-Path $HomeDir ".codeium\windsurf\mcp_config.json"
             Merge-JsonMcpConfig -FilePath $WindsurfPath -ServerConfig @{ serverUrl = $McpUrl; headers = $AuthHeaders }
             $Configured += "Windsurf -> $WindsurfPath"
         }
 
-        if (Test-Path (Join-Path $HomeDir ".codex")) {
+        if ($HasCodex) {
             $CodexPath = Join-Path $HomeDir ".codex\config.toml"
             Merge-CodexTomlMcpConfig -FilePath $CodexPath -McpUrl $McpUrl -BearerKey $ApiKey
             $Configured += "Codex -> $CodexPath"

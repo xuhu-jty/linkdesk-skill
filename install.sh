@@ -49,11 +49,25 @@ if [[ ! -f "$SKILL_SRC" ]]; then
   exit 1
 fi
 
-for dir in \
-  "$HOME_DIR/.agents/skills/linkdesk-remote" \
-  "$HOME_DIR/.claude/skills/linkdesk-remote" \
-  "$HOME_DIR/.codex/skills/linkdesk-remote" \
-  "$HOME_DIR/.cursor/skills/linkdesk-remote"; do
+# Detect installed AI clients BEFORE creating any directories
+HAS_ANTIGRAVITY=0
+HAS_CLAUDE=0
+HAS_CODEX=0
+HAS_CURSOR=0
+HAS_WINDSURF=0
+
+[[ -d "$HOME_DIR/.gemini/antigravity" || -d "$HOME_DIR/.gemini" ]] && HAS_ANTIGRAVITY=1
+[[ -d "$HOME_DIR/.claude" || -f "$HOME_DIR/.claude.json" ]] && HAS_CLAUDE=1
+[[ -d "$HOME_DIR/.codex" ]] && HAS_CODEX=1
+[[ -d "$HOME_DIR/.cursor" ]] && HAS_CURSOR=1
+[[ -d "$HOME_DIR/.codeium/windsurf" ]] && HAS_WINDSURF=1
+
+SKILL_DIRS=("$HOME_DIR/.agents/skills/linkdesk-remote")
+[[ "$HAS_CLAUDE" -eq 1 ]] && SKILL_DIRS+=("$HOME_DIR/.claude/skills/linkdesk-remote")
+[[ "$HAS_CODEX" -eq 1 ]] && SKILL_DIRS+=("$HOME_DIR/.codex/skills/linkdesk-remote")
+[[ "$HAS_CURSOR" -eq 1 ]] && SKILL_DIRS+=("$HOME_DIR/.cursor/skills/linkdesk-remote")
+
+for dir in "${SKILL_DIRS[@]}"; do
   mkdir -p "$dir"
   cp "$SKILL_SRC" "$dir/SKILL.md"
   echo "[OK] Installed SKILL.md -> $dir/SKILL.md"
@@ -63,6 +77,7 @@ if [[ -d "$BRIDGE_SRC" ]]; then
   BRIDGE_DEST="$HOME_DIR/.linkdesk/mcp-stdio-bridge"
   mkdir -p "$BRIDGE_DEST"
   cp -R "$BRIDGE_SRC/." "$BRIDGE_DEST/"
+  chmod +x "$BRIDGE_DEST/index.js" 2>/dev/null || true
   echo "[OK] Installed stdio bridge -> $BRIDGE_DEST"
 fi
 
@@ -79,6 +94,11 @@ if [[ "$SKIP_MCP" -eq 0 ]]; then
       LINKDESK_INSTALL_HOME="$HOME_DIR" \
       LINKDESK_INSTALL_URL="${SERVER_URL%/}/mcp" \
       LINKDESK_INSTALL_KEY="$API_KEY" \
+      LINKDESK_HAS_ANTIGRAVITY="$HAS_ANTIGRAVITY" \
+      LINKDESK_HAS_CLAUDE="$HAS_CLAUDE" \
+      LINKDESK_HAS_CODEX="$HAS_CODEX" \
+      LINKDESK_HAS_CURSOR="$HAS_CURSOR" \
+      LINKDESK_HAS_WINDSURF="$HAS_WINDSURF" \
       node -e '
 const fs = require("fs");
 const path = require("path");
@@ -98,7 +118,9 @@ function mergeJson(filePath, entry) {
     obj.mcpServers = {};
   }
   obj.mcpServers["linkdesk-remote"] = entry;
-  fs.writeFileSync(filePath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  const tmp = filePath + ".tmp." + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, filePath);
 }
 
 function stripLegacyLinkdeskToml(raw) {
@@ -107,14 +129,16 @@ function stripLegacyLinkdeskToml(raw) {
   let inTarget = false;
   for (const line of lines) {
     const trimmed = line.trim();
-    const hdr = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    const hdr = /^(\[{1,2})\s*([^\]]+?)\s*\]{1,2}\s*(?:#.*)?$/.exec(trimmed);
     if (hdr) {
-      const table = hdr[1].trim();
-      inTarget =
+      const isArrayHdr = hdr[1] === "[[";
+      const table = hdr[2].trim();
+      inTarget = !isArrayHdr && (
         table === "mcp_servers.linkdesk-remote" ||
         table === "mcp_servers.\"linkdesk-remote\"" ||
         table.startsWith("mcp_servers.linkdesk-remote.") ||
-        table.startsWith("mcp_servers.\"linkdesk-remote\".");
+        table.startsWith("mcp_servers.\"linkdesk-remote\".")
+      );
       if (inTarget) continue;
     } else if (inTarget) {
       continue;
@@ -144,27 +168,27 @@ function mergeToml(filePath) {
 }
 
 const configured = [];
-if (fs.existsSync(path.join(home, ".gemini/antigravity")) || fs.existsSync(path.join(home, ".gemini"))) {
+if (process.env.LINKDESK_HAS_ANTIGRAVITY === "1") {
   const p = path.join(home, ".gemini/antigravity/mcp_config.json");
   mergeJson(p, { serverUrl: mcpUrl, headers });
   configured.push(`Antigravity -> ${p}`);
 }
-if (fs.existsSync(path.join(home, ".claude")) || fs.existsSync(path.join(home, ".claude.json"))) {
+if (process.env.LINKDESK_HAS_CLAUDE === "1") {
   const p = path.join(home, ".claude.json");
   mergeJson(p, { type: "http", url: mcpUrl, headers });
   configured.push(`Claude Code -> ${p}`);
 }
-if (fs.existsSync(path.join(home, ".cursor"))) {
+if (process.env.LINKDESK_HAS_CURSOR === "1") {
   const p = path.join(home, ".cursor/mcp.json");
   mergeJson(p, { url: mcpUrl, headers });
   configured.push(`Cursor -> ${p}`);
 }
-if (fs.existsSync(path.join(home, ".codeium/windsurf"))) {
+if (process.env.LINKDESK_HAS_WINDSURF === "1") {
   const p = path.join(home, ".codeium/windsurf/mcp_config.json");
   mergeJson(p, { serverUrl: mcpUrl, headers });
   configured.push(`Windsurf -> ${p}`);
 }
-if (fs.existsSync(path.join(home, ".codex"))) {
+if (process.env.LINKDESK_HAS_CODEX === "1") {
   const p = path.join(home, ".codex/config.toml");
   mergeToml(p);
   configured.push(`Codex -> ${p}`);
@@ -183,6 +207,11 @@ console.log("[TIP] 请重启/重载你的 AI 客户端使新 MCP 工具立即生
       LINKDESK_INSTALL_HOME="$HOME_DIR" \
       LINKDESK_INSTALL_URL="${SERVER_URL%/}/mcp" \
       LINKDESK_INSTALL_KEY="$API_KEY" \
+      LINKDESK_HAS_ANTIGRAVITY="$HAS_ANTIGRAVITY" \
+      LINKDESK_HAS_CLAUDE="$HAS_CLAUDE" \
+      LINKDESK_HAS_CODEX="$HAS_CODEX" \
+      LINKDESK_HAS_CURSOR="$HAS_CURSOR" \
+      LINKDESK_HAS_WINDSURF="$HAS_WINDSURF" \
       "$PY_BIN" - <<'PY'
 import json, os, re
 from pathlib import Path
@@ -202,17 +231,20 @@ def merge_json(path: Path, entry: dict):
     if not isinstance(obj.get("mcpServers"), dict):
         obj["mcpServers"] = {}
     obj["mcpServers"]["linkdesk-remote"] = entry
-    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
 
 def strip_legacy_linkdesk_toml(raw: str) -> str:
     kept = []
     in_target = False
     for line in raw.split("\n"):
         trimmed = line.strip()
-        m = re.match(r'^\[([^\]]+)\]\s*(?:#.*)?$', trimmed)
+        m = re.match(r'^(\[{1,2})\s*([^\]]+?)\s*\]{1,2}\s*(?:#.*)?$', trimmed)
         if m:
-            tbl = m.group(1).strip()
-            in_target = (
+            is_array_hdr = m.group(1) == "[["
+            tbl = m.group(2).strip()
+            in_target = (not is_array_hdr) and (
                 tbl == 'mcp_servers.linkdesk-remote'
                 or tbl == 'mcp_servers."linkdesk-remote"'
                 or tbl.startswith('mcp_servers.linkdesk-remote.')
@@ -243,23 +275,23 @@ def merge_toml(path: Path):
     path.write_text(out, encoding="utf-8")
 
 configured = []
-if (home / ".gemini/antigravity").exists() or (home / ".gemini").exists():
+if os.environ.get("LINKDESK_HAS_ANTIGRAVITY") == "1":
     p = home / ".gemini/antigravity/mcp_config.json"
     merge_json(p, {"serverUrl": mcp_url, "headers": headers})
     configured.append(f"Antigravity -> {p}")
-if (home / ".claude").exists() or (home / ".claude.json").exists():
+if os.environ.get("LINKDESK_HAS_CLAUDE") == "1":
     p = home / ".claude.json"
     merge_json(p, {"type": "http", "url": mcp_url, "headers": headers})
     configured.append(f"Claude Code -> {p}")
-if (home / ".cursor").exists():
+if os.environ.get("LINKDESK_HAS_CURSOR") == "1":
     p = home / ".cursor/mcp.json"
     merge_json(p, {"url": mcp_url, "headers": headers})
     configured.append(f"Cursor -> {p}")
-if (home / ".codeium/windsurf").exists():
+if os.environ.get("LINKDESK_HAS_WINDSURF") == "1":
     p = home / ".codeium/windsurf/mcp_config.json"
     merge_json(p, {"serverUrl": mcp_url, "headers": headers})
     configured.append(f"Windsurf -> {p}")
-if (home / ".codex").exists():
+if os.environ.get("LINKDESK_HAS_CODEX") == "1":
     p = home / ".codex/config.toml"
     merge_toml(p)
     configured.append(f"Codex -> {p}")
