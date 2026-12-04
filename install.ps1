@@ -181,9 +181,11 @@ if (-not $SkipMcp) {
         $Configured = @()
 
         if ($HasAntigravity) {
+            $AgyV2Path = Join-Path $HomeDir ".gemini\config\mcp_config.json"
+            Merge-JsonMcpConfig -FilePath $AgyV2Path -ServerConfig @{ url = $McpUrl; headers = $AuthHeaders }
             $AgyPath = Join-Path $HomeDir ".gemini\antigravity\mcp_config.json"
             Merge-JsonMcpConfig -FilePath $AgyPath -ServerConfig @{ serverUrl = $McpUrl; headers = $AuthHeaders }
-            $Configured += "Antigravity -> $AgyPath"
+            $Configured += "Antigravity -> $AgyV2Path (and legacy $AgyPath)"
         }
 
         if ($HasClaude) {
@@ -211,9 +213,11 @@ if (-not $SkipMcp) {
         }
 
         if ($Configured.Count -eq 0) {
+            $DefaultAgyV2Path = Join-Path $HomeDir ".gemini\config\mcp_config.json"
+            Merge-JsonMcpConfig -FilePath $DefaultAgyV2Path -ServerConfig @{ url = $McpUrl; headers = $AuthHeaders }
             $DefaultAgyPath = Join-Path $HomeDir ".gemini\antigravity\mcp_config.json"
             Merge-JsonMcpConfig -FilePath $DefaultAgyPath -ServerConfig @{ serverUrl = $McpUrl; headers = $AuthHeaders }
-            $Configured += "Antigravity (default) -> $DefaultAgyPath"
+            $Configured += "Antigravity (default) -> $DefaultAgyV2Path"
         }
 
         Write-Host ""

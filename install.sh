@@ -169,9 +169,11 @@ function mergeToml(filePath) {
 
 const configured = [];
 if (process.env.LINKDESK_HAS_ANTIGRAVITY === "1") {
+  const p2 = path.join(home, ".gemini/config/mcp_config.json");
+  mergeJson(p2, { url: mcpUrl, headers });
   const p = path.join(home, ".gemini/antigravity/mcp_config.json");
   mergeJson(p, { serverUrl: mcpUrl, headers });
-  configured.push(`Antigravity -> ${p}`);
+  configured.push(`Antigravity -> ${p2}`);
 }
 if (process.env.LINKDESK_HAS_CLAUDE === "1") {
   const p = path.join(home, ".claude.json");
@@ -194,9 +196,11 @@ if (process.env.LINKDESK_HAS_CODEX === "1") {
   configured.push(`Codex -> ${p}`);
 }
 if (configured.length === 0) {
+  const p2 = path.join(home, ".gemini/config/mcp_config.json");
+  mergeJson(p2, { url: mcpUrl, headers });
   const p = path.join(home, ".gemini/antigravity/mcp_config.json");
   mergeJson(p, { serverUrl: mcpUrl, headers });
-  configured.push(`Antigravity (default) -> ${p}`);
+  configured.push(`Antigravity (default) -> ${p2}`);
 }
 console.log("");
 for (const c of configured) console.log(`[OK] Configured Remote MCP (${c})`);
@@ -276,9 +280,11 @@ def merge_toml(path: Path):
 
 configured = []
 if os.environ.get("LINKDESK_HAS_ANTIGRAVITY") == "1":
+    p2 = home / ".gemini/config/mcp_config.json"
+    merge_json(p2, {"url": mcp_url, "headers": headers})
     p = home / ".gemini/antigravity/mcp_config.json"
     merge_json(p, {"serverUrl": mcp_url, "headers": headers})
-    configured.append(f"Antigravity -> {p}")
+    configured.append(f"Antigravity -> {p2}")
 if os.environ.get("LINKDESK_HAS_CLAUDE") == "1":
     p = home / ".claude.json"
     merge_json(p, {"type": "http", "url": mcp_url, "headers": headers})
@@ -296,9 +302,11 @@ if os.environ.get("LINKDESK_HAS_CODEX") == "1":
     merge_toml(p)
     configured.append(f"Codex -> {p}")
 if not configured:
+    p2 = home / ".gemini/config/mcp_config.json"
+    merge_json(p2, {"url": mcp_url, "headers": headers})
     p = home / ".gemini/antigravity/mcp_config.json"
     merge_json(p, {"serverUrl": mcp_url, "headers": headers})
-    configured.append(f"Antigravity (default) -> {p}")
+    configured.append(f"Antigravity (default) -> {p2}")
 print("")
 for c in configured:
     print(f"[OK] Configured Remote MCP ({c})")
