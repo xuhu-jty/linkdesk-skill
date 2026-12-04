@@ -52,7 +52,8 @@ fi
 for dir in \
   "$HOME_DIR/.agents/skills/linkdesk-remote" \
   "$HOME_DIR/.claude/skills/linkdesk-remote" \
-  "$HOME_DIR/.codex/skills/linkdesk-remote"; do
+  "$HOME_DIR/.codex/skills/linkdesk-remote" \
+  "$HOME_DIR/.cursor/skills/linkdesk-remote"; do
   mkdir -p "$dir"
   cp "$SKILL_SRC" "$dir/SKILL.md"
   echo "[OK] Installed SKILL.md -> $dir/SKILL.md"
@@ -93,9 +94,34 @@ function mergeJson(filePath, entry) {
     const raw = fs.readFileSync(filePath, "utf8").trim();
     if (raw) obj = JSON.parse(raw);
   }
-  if (!obj.mcpServers || typeof obj.mcpServers !== "object") obj.mcpServers = {};
+  if (!obj.mcpServers || typeof obj.mcpServers !== "object" || Array.isArray(obj.mcpServers)) {
+    obj.mcpServers = {};
+  }
   obj.mcpServers["linkdesk-remote"] = entry;
   fs.writeFileSync(filePath, JSON.stringify(obj, null, 2) + "\n", "utf8");
+}
+
+function stripLegacyLinkdeskToml(raw) {
+  const lines = raw.split("\n");
+  const out = [];
+  let inTarget = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const hdr = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(trimmed);
+    if (hdr) {
+      const table = hdr[1].trim();
+      inTarget =
+        table === "mcp_servers.linkdesk-remote" ||
+        table === "mcp_servers.\"linkdesk-remote\"" ||
+        table.startsWith("mcp_servers.linkdesk-remote.") ||
+        table.startsWith("mcp_servers.\"linkdesk-remote\".");
+      if (inTarget) continue;
+    } else if (inTarget) {
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join("\n");
 }
 
 function mergeToml(filePath) {
@@ -111,10 +137,8 @@ function mergeToml(filePath) {
   let raw = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8").replace(/\r\n/g, "\n") : "";
   if (/# BEGIN linkdesk-remote[\s\S]*?# END linkdesk-remote\n?/.test(raw)) {
     raw = raw.replace(/# BEGIN linkdesk-remote[\s\S]*?# END linkdesk-remote\n?/g, "");
-  } else {
-    raw = raw.replace(/^\[mcp_servers\.(?:"linkdesk-remote"|linkdesk-remote)\]\s*\n[\s\S]*?(?=^\[|\s*$)/gm, "");
   }
-  raw = raw.trimEnd();
+  raw = stripLegacyLinkdeskToml(raw).trimEnd();
   const out = raw ? `${raw}\n\n${block}\n` : `${block}\n`;
   fs.writeFileSync(filePath, out, "utf8");
 }
@@ -134,6 +158,11 @@ if (fs.existsSync(path.join(home, ".cursor"))) {
   const p = path.join(home, ".cursor/mcp.json");
   mergeJson(p, { url: mcpUrl, headers });
   configured.push(`Cursor -> ${p}`);
+}
+if (fs.existsSync(path.join(home, ".codeium/windsurf"))) {
+  const p = path.join(home, ".codeium/windsurf/mcp_config.json");
+  mergeJson(p, { serverUrl: mcpUrl, headers });
+  configured.push(`Windsurf -> ${p}`);
 }
 if (fs.existsSync(path.join(home, ".codex"))) {
   const p = path.join(home, ".codex/config.toml");
@@ -175,6 +204,27 @@ def merge_json(path: Path, entry: dict):
     obj["mcpServers"]["linkdesk-remote"] = entry
     path.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
+def strip_legacy_linkdesk_toml(raw: str) -> str:
+    kept = []
+    in_target = False
+    for line in raw.split("\n"):
+        trimmed = line.strip()
+        m = re.match(r'^\[([^\]]+)\]\s*(?:#.*)?$', trimmed)
+        if m:
+            tbl = m.group(1).strip()
+            in_target = (
+                tbl == 'mcp_servers.linkdesk-remote'
+                or tbl == 'mcp_servers."linkdesk-remote"'
+                or tbl.startswith('mcp_servers.linkdesk-remote.')
+                or tbl.startswith('mcp_servers."linkdesk-remote".')
+            )
+            if in_target:
+                continue
+        elif in_target:
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
 def merge_toml(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
@@ -188,9 +238,7 @@ def merge_toml(path: Path):
     raw = path.read_text(encoding="utf-8").replace("\r\n", "\n") if path.exists() else ""
     if re.search(r"# BEGIN linkdesk-remote[\s\S]*?# END linkdesk-remote\n?", raw):
         raw = re.sub(r"# BEGIN linkdesk-remote[\s\S]*?# END linkdesk-remote\n?", "", raw)
-    else:
-        raw = re.sub(r'(?ms)^\[mcp_servers\.(?:"linkdesk-remote"|linkdesk-remote)\]\s*\n.*?(?=^\[|\Z)', "", raw)
-    raw = raw.rstrip()
+    raw = strip_legacy_linkdesk_toml(raw).rstrip()
     out = f"{raw}\n\n{block}\n" if raw else f"{block}\n"
     path.write_text(out, encoding="utf-8")
 
@@ -207,6 +255,10 @@ if (home / ".cursor").exists():
     p = home / ".cursor/mcp.json"
     merge_json(p, {"url": mcp_url, "headers": headers})
     configured.append(f"Cursor -> {p}")
+if (home / ".codeium/windsurf").exists():
+    p = home / ".codeium/windsurf/mcp_config.json"
+    merge_json(p, {"serverUrl": mcp_url, "headers": headers})
+    configured.append(f"Windsurf -> {p}")
 if (home / ".codex").exists():
     p = home / ".codex/config.toml"
     merge_toml(p)

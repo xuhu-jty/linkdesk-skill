@@ -22,7 +22,8 @@ if (-not (Test-Path $SkillSrc)) {
 $Targets = @(
     (Join-Path $HomeDir ".agents\skills\linkdesk-remote"),
     (Join-Path $HomeDir ".claude\skills\linkdesk-remote"),
-    (Join-Path $HomeDir ".codex\skills\linkdesk-remote")
+    (Join-Path $HomeDir ".codex\skills\linkdesk-remote"),
+    (Join-Path $HomeDir ".cursor\skills\linkdesk-remote")
 )
 
 $SkillText = [System.IO.File]::ReadAllText($SkillSrc, [System.Text.Encoding]::UTF8)
@@ -57,12 +58,12 @@ function Merge-JsonMcpConfig {
         }
     }
     $mcpProp = $rootObj.PSObject.Properties["mcpServers"]
-    if ($null -eq $mcpProp -or $null -eq $mcpProp.Value) {
+    if ($null -eq $mcpProp -or -not ($mcpProp.Value -is [PSCustomObject])) {
         $rootObj | Add-Member -NotePropertyName "mcpServers" -NotePropertyValue ([PSCustomObject]@{}) -Force
     }
     $srvObj = [PSCustomObject]$ServerConfig
     $rootObj.mcpServers | Add-Member -NotePropertyName "linkdesk-remote" -NotePropertyValue $srvObj -Force
-    $jsonText = ($rootObj | ConvertTo-Json -Depth 12) + "`n"
+    $jsonText = ($rootObj | ConvertTo-Json -Depth 100) + "`n"
     [System.IO.File]::WriteAllText($FilePath, $jsonText, $Utf8NoBom)
 }
 
@@ -99,13 +100,26 @@ function Merge-CodexTomlMcpConfig {
             "(?s)# BEGIN linkdesk-remote.*?# END linkdesk-remote\n?",
             ""
         )
-    } elseif ($clean -match "(?m)^\[mcp_servers\.(?:`"linkdesk-remote`"|linkdesk-remote)\]\s*$") {
-        $clean = [System.Text.RegularExpressions.Regex]::Replace(
-            $clean,
-            "(?ms)^\[mcp_servers\.(?:`"linkdesk-remote`"|linkdesk-remote)\]\s*\n.*?(?=^\[|\z)",
-            ""
-        )
     }
+    $kept = New-Object System.Collections.Generic.List[string]
+    $inTarget = $false
+    foreach ($line in ($clean -split "`n")) {
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^\[([^\]]+)\]\s*(?:#.*)?$') {
+            $tbl = $Matches[1].Trim()
+            $inTarget = (
+                $tbl -eq 'mcp_servers.linkdesk-remote' -or
+                $tbl -eq 'mcp_servers."linkdesk-remote"' -or
+                $tbl.StartsWith('mcp_servers.linkdesk-remote.') -or
+                $tbl.StartsWith('mcp_servers."linkdesk-remote".')
+            )
+            if ($inTarget) { continue }
+        } elseif ($inTarget) {
+            continue
+        }
+        $kept.Add($line)
+    }
+    $clean = ($kept -join "`n")
 
     $clean = $clean.TrimEnd()
     if ([string]::IsNullOrWhiteSpace($clean)) {
@@ -145,6 +159,12 @@ if (-not $SkipMcp) {
             $CursorPath = Join-Path $HomeDir ".cursor\mcp.json"
             Merge-JsonMcpConfig -FilePath $CursorPath -ServerConfig @{ url = $McpUrl; headers = $AuthHeaders }
             $Configured += "Cursor -> $CursorPath"
+        }
+
+        if (Test-Path (Join-Path $HomeDir ".codeium\windsurf")) {
+            $WindsurfPath = Join-Path $HomeDir ".codeium\windsurf\mcp_config.json"
+            Merge-JsonMcpConfig -FilePath $WindsurfPath -ServerConfig @{ serverUrl = $McpUrl; headers = $AuthHeaders }
+            $Configured += "Windsurf -> $WindsurfPath"
         }
 
         if (Test-Path (Join-Path $HomeDir ".codex")) {
