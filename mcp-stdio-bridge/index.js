@@ -13,7 +13,6 @@ const READONLY_TOOLS = new Set([
   'remote_find_elements',
   'remote_windows',
   'remote_observe_region',
-  'remote_sense',
 ]);
 
 const NON_BLOCKING_METHODS = new Set([
